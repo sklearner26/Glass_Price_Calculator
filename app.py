@@ -1,7 +1,9 @@
 
-import io
-import re
 import hashlib
+import hmac
+import io
+import os
+import re
 from datetime import datetime
 
 import numpy as np
@@ -11,7 +13,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 # ───────────────────────────── page + style ─────────────────────────────
-st.set_page_config(page_title="Glass Price Calculator", page_icon="🪟", layout="wide")
+st.set_page_config(page_title="Glass Price Calculator", page_icon="🪟", layout="wide",
+                   initial_sidebar_state="expanded" if st.session_state.get("authed") else "collapsed")
 
 PALETTE = ["#6366F1", "#06B6D4", "#F59E0B", "#10B981", "#EF4444", "#8B5CF6", "#EC4899"]
 
@@ -50,12 +53,12 @@ st.markdown(
 
 # ───────────────────────────── defaults ─────────────────────────────
 DEFAULT_GLASS = [
-    "clear", "toughened", "toughned", "tempered", "tg", "ctg", "hs", "heat strengthened",
+    "clear", "toughened", "toughned", "tempered", "tg", "ctg",
     "float", "glass", "annealed", "reflective", "tinted", "frosted", "low-e", "laminated",
 ]
 DEFAULT_NON_GLASS = [
-    "pvb", "sgp", "eva", "lpg", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
-    "argon", "arg", "gas", "fill", "filling", "krypton", "spacer",
+    "pvb", "sgp", "eva", "lpg", "hs", "heat strengthened", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
+    "argon", "arg", "gas", "fill", "filling", "krypton", "spacer", "Clear HS", "clear HS"
 ]
 DELIMS = {"Comma ( , )": ",", "Semicolon ( ; )": ";", "Pipe ( | )": "|", "New line": "\n", "Slash ( / )": "/"}
 
@@ -406,104 +409,176 @@ def build_excel(res, rate, currency, summaries, meta=None):
 
 
 def build_pdf(res, rate, currency, kpis, summaries, meta=None):
-    meta = meta or {}
+    from xml.sax.saxutils import escape
+
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+    meta = meta or {}
     cur = "Rs." if currency.strip() in ("₹", "") else currency
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=28, rightMargin=28, topMargin=28, bottomMargin=28,
                             title="Glass Price Schedule")
     ss = getSampleStyleSheet()
-    cell = ParagraphStyle("cell", parent=ss["Normal"], fontSize=7.6, leading=9.2)
-    h1 = ParagraphStyle("h1", parent=ss["Title"], textColor=colors.HexColor("#4338CA"), alignment=0, fontSize=20)
-    h2 = ParagraphStyle("h2", parent=ss["Heading2"], textColor=colors.HexColor("#4338CA"), fontSize=12)
-    indigo, green = colors.HexColor("#4338CA"), colors.HexColor("#059669")
+    indigo, green, soft, grid = colors.HexColor("#4338CA"), colors.HexColor("#059669"), colors.HexColor("#EEF2FF"), colors.HexColor("#C7D2FE")
+
+    def S(name, **kw):  # wordWrap="CJK" lets even long unbroken text break inside its cell
+        opts = dict(wordWrap="CJK", fontSize=7.6, leading=9.4)
+        opts.update(kw)
+        return ParagraphStyle(name, parent=ss["Normal"], **opts)
+
+    c_l, c_c, c_r = S("cl"), S("cc", alignment=1), S("cr", alignment=2)
+    hd = S("hd", alignment=1, textColor=colors.white, fontName="Helvetica-Bold")
+    t_l = S("tl", textColor=colors.white, fontName="Helvetica-Bold", fontSize=8.6, leading=10.6)
+    t_c = S("tc", alignment=1, textColor=colors.white, fontName="Helvetica-Bold", fontSize=8.6, leading=10.6)
+    t_r = S("tr", alignment=2, textColor=colors.white, fontName="Helvetica-Bold", fontSize=8.6, leading=10.6)
+    k_v = S("kv", alignment=1, fontName="Helvetica-Bold", fontSize=12, leading=14)
+    h1 = ParagraphStyle("h1", parent=ss["Title"], textColor=indigo, alignment=0, fontSize=20)
+    h2 = ParagraphStyle("h2", parent=ss["Heading2"], textColor=indigo, fontSize=12)
+
+    def P(t, style):
+        return Paragraph(escape(str(t)).replace("²", "<super>2</super>"), style)
 
     ttl = "Glass Price Schedule" + (f" - Order {meta['order']}" if meta.get("order") else "")
-    who = " &nbsp;|&nbsp; ".join(x.replace("&", "&amp;") for x in [meta.get("company"), meta.get("date")] if x)
-    el = [Paragraph(ttl, h1),
+    who = " &nbsp;|&nbsp; ".join(escape(x) for x in [meta.get("company"), meta.get("date")] if x)
+    el = [Paragraph(escape(ttl), h1),
           Paragraph((who + "<br/>") if who else "", ss["Normal"]),
           Paragraph(f"Generated {datetime.now():%d %b %Y %H:%M} &nbsp;|&nbsp; Price = Glass thickness × Qty × Area × {rate:g} per mm/m²", ss["Normal"]),
           Spacer(1, 10)]
 
-    k = Table([[a for a, _ in kpis], [b for _, b in kpis]], hAlign="LEFT")
-    k.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), indigo), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                           ("FONTNAME", (0, 0), (-1, -1), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, 0), 8),
-                           ("FONTSIZE", (0, 1), (-1, 1), 12), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                           ("BOX", (0, 0), (-1, -1), .6, indigo), ("INNERGRID", (0, 0), (-1, -1), .3, colors.HexColor("#C7D2FE")),
+    kw = doc.width / len(kpis)
+    k = Table([[P(a, hd) for a, _ in kpis], [P(b_, k_v) for _, b_ in kpis]], colWidths=[kw] * len(kpis), hAlign="LEFT")
+    k.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), indigo), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                           ("BOX", (0, 0), (-1, -1), .6, indigo), ("INNERGRID", (0, 0), (-1, -1), .3, grid),
                            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     el += [k, Spacer(1, 12)]
 
     hdr = ["#", "Pos", "Description", "Layers (mm)", "Thick. (mm)", "Qty", "W (mm)", "H (mm)", "Tot. area m²", f"Price ({cur})"]
-    data = [hdr]
+    data = [[P(h, hd) for h in hdr]]
     for r in res.itertuples(index=False):
-        data.append([r.Row, r.Pos, Paragraph(r.Description.replace("&", "&amp;"), cell), r[3], fmt_num(r[4]), fmt_num(r.Qty),
-                     fmt_num(r[9]), fmt_num(r[10]), f"{r[12]:.3f}", f"{r.Price:,.2f}"])
-    data.append(["", "", "GRAND TOTAL", "", fmt_num(res["Glass Thickness (mm)"].sum()), fmt_num(res["Qty"].sum()),
-                 "", "", f"{res['Total Area (m²)'].sum():.3f}", f"{res['Price'].sum():,.2f}"])
-    t = Table(data, colWidths=[24, 34, 330, 78, 44, 32, 44, 44, 52, 80], repeatRows=1)
+        data.append([P(r.Row, c_c), P(r.Pos, c_c), P(r.Description, c_l), P(r[3], c_c), P(fmt_num(r[4]), c_c),
+                     P(fmt_num(r.Qty), c_c), P(fmt_num(r[9]), c_c), P(fmt_num(r[10]), c_c), P(f"{r[12]:.3f}", c_c),
+                     P(f"{r.Price:,.2f}", c_r)])
+    data.append(["", "", P("GRAND TOTAL", t_l), "", P(fmt_num(res["Glass Thickness (mm)"].sum()), t_c),
+                 P(fmt_num(res["Qty"].sum()), t_c), "", "", P(f"{res['Total Area (m²)'].sum():.3f}", t_c),
+                 P(f"{res['Price'].sum():,.2f}", t_r)])
+    t = Table(data, colWidths=[24, 34, 340, 84, 44, 34, 44, 44, 54, 80], repeatRows=1)
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), indigo), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 7.6),
-        ("ALIGN", (3, 0), (-1, -1), "CENTER"), ("ALIGN", (-1, 1), (-1, -1), "RIGHT"),
+        ("BACKGROUND", (0, 0), (-1, 0), indigo),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#EEF2FF")]),
-        ("GRID", (0, 0), (-1, -1), .3, colors.HexColor("#C7D2FE")),
-        ("BACKGROUND", (0, -1), (-1, -1), green), ("TEXTCOLOR", (0, -1), (-1, -1), colors.white),
-        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"), ("FONTSIZE", (0, -1), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, soft]),
+        ("GRID", (0, 0), (-1, -1), .3, grid),
+        ("BACKGROUND", (0, -1), (-1, -1), green),
     ]))
     el += [t, Spacer(1, 14)]
 
     for title, df in summaries.items():
-        el.append(Paragraph(title, h2))
-        d = [list(df.columns)] + [[(f"{v:,.2f}" if isinstance(v, (float, np.floating)) else str(v)) for v in row]
-                                   for row in df.itertuples(index=False)]
-        st_ = Table(d, hAlign="LEFT")
-        st_.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), indigo), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 8),
-                                 ("GRID", (0, 0), (-1, -1), .3, colors.HexColor("#C7D2FE")),
-                                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#EEF2FF")])]))
-        el += [st_, Spacer(1, 8)]
+        n = len(df.columns)
+        first = 170
+        other = min(95, (doc.width - first) / max(n - 1, 1))
+        d = [[P(c, hd) for c in df.columns]]
+        for row in df.itertuples(index=False):
+            d.append([P((f"{v:,.2f}" if isinstance(v, (float, np.floating)) else v), c_l if j == 0 else c_c)
+                      for j, v in enumerate(row)])
+        st_ = Table(d, colWidths=[first] + [other] * (n - 1), hAlign="LEFT", repeatRows=1)
+        st_.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), indigo), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                 ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                                 ("GRID", (0, 0), (-1, -1), .3, grid),
+                                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, soft])]))
+        el += [KeepTogether([Paragraph(escape(title), h2), st_]), Spacer(1, 8)]
+    if el and isinstance(el[-1], Spacer):
+        el.pop()  # a trailing spacer can spill onto an empty last page
     doc.build(el)
     return buf.getvalue()
 
 
-# ───────────────────────────── sidebar ─────────────────────────────
+# ───────────────────────────── sidebar (login-protected) ─────────────────────────────
+def _secret(name):
+    """Read from Streamlit secrets (.streamlit/secrets.toml) or an environment variable."""
+    try:
+        v = st.secrets[name]
+    except Exception:
+        v = os.environ.get(name)
+    return None if v is None else str(v)
+
+
+def _login_ok(email, password):
+    e0, p0 = _secret("APP_EMAIL"), _secret("APP_PASSWORD")
+    if not e0 or not p0:
+        return None  # not configured
+    a = hmac.compare_digest(email.strip().lower().encode(), e0.strip().lower().encode())
+    b = hmac.compare_digest(password.encode(), p0.encode())
+    return a and b
+
+
+authed = bool(st.session_state.get("authed", False))
+
+# defaults used while logged out
+rate, currency = 70.0, "₹"
+delim, sort_pos = ",", True
+glass_kw, non_list = list(DEFAULT_GLASS), list(DEFAULT_NON_GLASS)
+seps_txt, tmin, tmax = "+", 2.0, 50.0
+
 with st.sidebar:
-    st.header("⚙️ Settings")
-    rate = st.number_input("Rate (per mm per m²)", min_value=0.0, value=25.0, step=1.0)
-    currency = st.text_input("Currency symbol", value="₹", max_chars=4)
+    if not authed:
+        st.header("🔐 Login")
+        st.caption("Log in to open the settings (rate, glass names, ignore list).")
+        with st.form("login_form"):
+            em = st.text_input("Email")
+            pw = st.text_input("Password", type="password")
+            go_login = st.form_submit_button("Log in", type="primary")
+        if go_login:
+            ok = _login_ok(em, pw)
+            if ok is None:
+                st.error("Login is not configured. Set APP_EMAIL and APP_PASSWORD in Streamlit secrets or environment.")
+            elif ok:
+                st.session_state["authed"] = True
+                st.rerun()
+            else:
+                st.error("Wrong email or password.")
+    else:
+        st.header("⚙️ Settings")
+        rate = st.number_input("Rate (per mm per m²)", min_value=0.0, value=70.0, step=1.0)
+        currency = st.text_input("Currency symbol", value="₹", max_chars=4)
 
-    st.subheader("🔧 Glass names")
-    dlabel = st.selectbox("Delimiter for the lists below", list(DELIMS.keys()), index=0)
-    delim = DELIMS[dlabel]
-    glass_txt = st.text_area(
-        "Glass keywords (recognised as glass)",
-        value=delim.join(DEFAULT_GLASS) if delim != "\n" else "\n".join(DEFAULT_GLASS),
-        height=130,
-        help="Add more glass names here, separated by the chosen delimiter. e.g. frosted, bronze, ceramic frit",
-    )
-    extra = st.text_input("➕ Quick-add glass names", placeholder=f"e.g. bronze{delim if delim.strip() else ','} reflective blue")
-    non_txt = st.text_area(
-        "Ignore keywords (NOT glass)",
-        value=delim.join(DEFAULT_NON_GLASS) if delim != "\n" else "\n".join(DEFAULT_NON_GLASS),
-        height=110,
-        help="Layers containing these words (PVB, airgap, argon, AGP …) are skipped.",
-    )
-    seps_txt = st.text_input("Layer separator(s)", value="+", help="Characters that split the Description into layers. Use the same delimiter to add several.")
-    sort_pos = st.checkbox("Sort rows by Pos number", value=True, help="Your sheet lists 1, 10, 11 … 2, 20 – this puts them in 1, 2, 3 … order")
-    c1, c2 = st.columns(2)
-    tmin = c1.number_input("Min glass mm", value=2.0, step=0.5)
-    tmax = c2.number_input("Max glass mm", value=50.0, step=1.0)
+        st.subheader("🔧 Glass names")
+        dlabel = st.selectbox("Delimiter for the lists below", list(DELIMS.keys()), index=0)
+        delim = DELIMS[dlabel]
+        glass_txt = st.text_area(
+            "Glass keywords (recognised as glass)",
+            value=delim.join(DEFAULT_GLASS),
+            height=130,
+            help="Add more glass names here, separated by the chosen delimiter. e.g. frosted, bronze, ceramic frit",
+        )
+        extra = st.text_input("➕ Quick-add glass names", placeholder=f"e.g. bronze{delim if delim.strip() else ','} reflective blue")
+        non_txt = st.text_area(
+            "Ignore keywords (NOT glass)",
+            value=delim.join(DEFAULT_NON_GLASS),
+            height=110,
+            help="Layers containing these words (PVB, airgap, argon, AGP, LPG, HS …) are skipped.",
+        )
+        seps_txt = st.text_input("Layer separator(s)", value="+", help="Characters that split the Description into layers. Use the same delimiter to add several.")
+        sort_pos = st.checkbox("Sort rows by Pos number", value=True, help="Your sheet lists 1, 10, 11 … 2, 20 – this puts them in 1, 2, 3 … order")
+        c1, c2 = st.columns(2)
+        tmin = c1.number_input("Min glass mm", value=2.0, step=0.5)
+        tmax = c2.number_input("Max glass mm", value=50.0, step=1.0)
+        glass_kw = parse_list(glass_txt, delim) + (parse_list(extra, delim if delim.strip() else ",") if extra else [])
+        non_list = parse_list(non_txt, delim)
+        st.divider()
+        st.caption("After changing settings press **▶ Run / Apply changes** on the main page.")
+        if st.button("Log out"):
+            st.session_state["authed"] = False
+            st.rerun()
 
-glass_kw = parse_list(glass_txt, delim) + (parse_list(extra, delim if delim.strip() else ",") if extra else [])
-nonglass_re = build_nonglass_regex(parse_list(non_txt, delim))
 seps = [s for s in re.split(r"[,\s]+", seps_txt) if s] or ["+"]
 if not seps_txt.strip():
     seps = []
+
+if not authed:
+    st.info("🔒 Using default settings (rate 70). Open the sidebar (arrow at top-left) and log in to change the settings.")
 
 # ───────────────────────────── input ─────────────────────────────
 up = st.file_uploader("📂 Upload your glass Excel sheet (.xlsx / .xls / .csv)", type=["xlsx", "xls", "csv"])
@@ -569,6 +644,10 @@ if missing_qty:
     st.warning(f"{missing_qty} row(s) had no quantity – assumed **1**. You can edit it below.")
 
 # ───────────────────────────── layout ─────────────────────────────
+bar_btn, bar_msg = st.columns([1, 3])
+run_clicked = bar_btn.button("▶ Run / Apply changes", type="primary", width="stretch",
+                             help="Re-calculate everything with the current settings and table edits")
+status_box = bar_msg.empty()
 kpi_box = st.container()
 tab_data, tab_sum, tab_chart, tab_export = st.tabs(["📋 Data & Edit", "📊 Summary report", "📈 Charts", "⬇️ Export"])
 
@@ -591,7 +670,23 @@ with tab_data:
         },
     )
 
-res = compute(edited, glass_kw, nonglass_re, seps, tmin, tmax, rate)
+cfg_live = {"rate": rate, "currency": currency, "glass_kw": tuple(glass_kw), "non_list": tuple(non_list),
+            "seps": tuple(seps), "tmin": tmin, "tmax": tmax}
+snap = st.session_state.get("applied")
+if snap is None or snap["file"] != file_id or run_clicked:
+    snap = {"cfg": cfg_live, "data": edited.copy(), "file": file_id}
+    st.session_state["applied"] = snap
+pending = snap["cfg"] != cfg_live or not snap["data"].equals(edited)
+if pending:
+    status_box.warning("✏️ You have changes that are not applied yet – press **▶ Run / Apply changes**.")
+else:
+    status_box.success("✅ Results are up to date with your settings and table.")
+
+A = snap["cfg"]
+rate, currency, tmin, tmax = A["rate"], A["currency"], A["tmin"], A["tmax"]
+glass_kw, seps = list(A["glass_kw"]), list(A["seps"])
+nonglass_re = build_nonglass_regex(list(A["non_list"]))
+res = compute(snap["data"], glass_kw, nonglass_re, seps, tmin, tmax, rate)
 if res.empty:
     st.warning("No valid rows found.")
     st.stop()
