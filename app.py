@@ -179,11 +179,11 @@ def classify(desc):
     lam = re.search(r"pvb|sgp|laminat", low) is not None
     igu = re.search(r"(?<![a-z])(air\s*gap|argon|arg|agp|gap)", low) is not None
     if lam and igu:
-        cons = "Laminated IGU"
+        cons = "Laminated DGU"
     elif lam:
         cons = "Laminated"
     elif igu:
-        cons = "IGU (Double glazed)"
+        cons = "DGU (Double glazed)"
     else:
         cons = "Single glass"
     return gtype, cons
