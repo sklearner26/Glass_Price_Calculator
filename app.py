@@ -54,11 +54,11 @@ st.markdown(
 # ───────────────────────────── defaults ─────────────────────────────
 DEFAULT_GLASS = [
     "clear", "toughened", "toughned", "tempered", "tg", "ctg",
-    "float", "glass", "annealed", "reflective", "tinted", "frosted", "low-e", "laminated",
+    "float", "glass", "reflective", "tinted", "frosted", "low-e", "laminated",
 ]
 DEFAULT_NON_GLASS = [
-    "pvb", "sgp", "eva", "lpg", "hs", "heat strengthened", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
-    "argon", "arg", "gas", "fill", "filling", "krypton", "spacer", "Clear HS", "clear HS"
+    "pvb", "sgp", "eva", "lpg", "hs","Clear HS R/G", "heat strengthened", "annealed", "clear annealed r/g", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
+    "argon", "arg", "gas", "fill", "filling", "krypton", "spacer",
 ]
 DELIMS = {"Comma ( , )": ",", "Semicolon ( ; )": ";", "Pipe ( | )": "|", "New line": "\n", "Slash ( / )": "/"}
 
@@ -84,29 +84,88 @@ def fmt_num(x):
     return str(int(x)) if float(x).is_integer() else f"{x:g}"
 
 
+def judge_part(p, glass_kw, nonglass_re, tmin, tmax):
+    """Decide whether one layer of the description is glass.  -> (used, thickness, reason)"""
+    low = p.strip().lower()
+    if nonglass_re is not None:
+        m = nonglass_re.search(low)
+        if m:
+            return False, None, f"Ignore list: {m.group(0)}"  # PVB / airgap / argon / agp ...
+    m = NUM_RE.search(low)
+    if not m:
+        return False, None, "No thickness number"
+    val = float(m.group(1))
+    has_kw = any(k in low for k in glass_kw)
+    has_mm = re.search(r"\d\s*mm", low) is not None
+    bare = re.fullmatch(r"\W*\d+(?:\.\d+)?\s*m*\W*", low) is not None  # e.g. "8mm", "5"
+    if not (has_kw or has_mm or bare):
+        return False, None, "Not recognised as glass"
+    if not (tmin <= val <= tmax):
+        return False, None, f"Thickness {val:g} mm outside {tmin:g}-{tmax:g} mm"
+    return True, val, "Glass"
+
+
+def analyze_detail(desc, glass_kw, nonglass_re, seps, tmin, tmax):
+    """Every layer of the description with its verdict (used / discarded + reason)."""
+    parts = re.split("|".join(re.escape(s) for s in seps), desc) if seps else [desc]
+    out = []
+    for p in parts:
+        if not p.strip():
+            continue
+        used, val, reason = judge_part(p, glass_kw, nonglass_re, tmin, tmax)
+        out.append({"text": re.sub(r"\s+", " ", p).strip(), "used": used, "thickness": val, "reason": reason})
+    return out
+
+
 def analyze(desc, glass_kw, nonglass_re, seps, tmin, tmax):
     """Return list of glass-layer thicknesses (mm) found in the description."""
+    return [t["thickness"] for t in analyze_detail(desc, glass_kw, nonglass_re, seps, tmin, tmax) if t["used"]]
+
+
+def colored_description(desc, glass_kw, nonglass_re, seps, tmin, tmax):
+    """HTML of the description: used layers green, discarded layers red."""
+    import html as _html
     if seps:
-        parts = re.split("|".join(re.escape(s) for s in seps), desc)
+        pieces = re.split("(" + "|".join(re.escape(x) for x in seps) + ")", desc)
     else:
-        parts = [desc]
-    layers = []
-    for p in parts:
-        low = p.strip().lower()
-        if not low:
+        pieces = [desc]
+    out = []
+    for i, p in enumerate(pieces):
+        if (seps and i % 2 == 1) or not p.strip():
+            out.append(_html.escape(p))
             continue
-        if nonglass_re is not None and nonglass_re.search(low):
-            continue  # PVB / airgap / argon / agp ...
-        m = NUM_RE.search(low)
-        if not m:
-            continue
-        val = float(m.group(1))
-        has_kw = any(k in low for k in glass_kw)
-        has_mm = re.search(r"\d\s*mm", low) is not None
-        bare = re.fullmatch(r"\W*\d+(?:\.\d+)?\s*m*\W*", low) is not None  # e.g. "8mm", "5"
-        if (has_kw or has_mm or bare) and tmin <= val <= tmax:
-            layers.append(val)
-    return layers
+        used = judge_part(p, glass_kw, nonglass_re, tmin, tmax)[0]
+        out.append(f'<span class="{"gu" if used else "gx"}">{_html.escape(p)}</span>')
+    return "".join(out)
+
+
+def _term_key(t):
+    return re.sub(r"\s+", " ", t.lower()).strip(" -.,")
+
+
+def build_terms(res):
+    """Unique fetched (used) and discarded glass terms across all rows."""
+    used, disc = {}, {}
+    for pos, terms in zip(res["Pos"], res["_terms"]):
+        for t in terms:
+            store = used if t["used"] else disc
+            e = store.setdefault(_term_key(t["text"]), {"term": t["text"], "detail": t["thickness"] if t["used"] else t["reason"],
+                                                         "times": 0, "pos": []})
+            e["times"] += 1
+            if pos not in e["pos"]:
+                e["pos"].append(pos)
+
+    def fmt_pos(pl):
+        pl = [str(x) for x in pl]
+        return ", ".join(pl[:15]) + (f" +{len(pl) - 15} more" if len(pl) > 15 else "")
+
+    def to_df(store, c1, c2, c3):
+        rows = sorted(store.values(), key=lambda e: (-e["times"], e["term"].lower()))
+        return pd.DataFrame({c1: [e["term"] for e in rows], c2: [e["detail"] for e in rows],
+                             c3: [e["times"] for e in rows], "Rows (Pos)": [fmt_pos(e["pos"]) for e in rows]})
+
+    return (to_df(used, "Fetched glass term (used)", "Thickness (mm)", "Times used"),
+            to_df(disc, "Discarded term (ignored)", "Reason", "Times discarded"))
 
 
 def classify(desc):
@@ -120,11 +179,11 @@ def classify(desc):
     lam = re.search(r"pvb|sgp|laminat", low) is not None
     igu = re.search(r"(?<![a-z])(air\s*gap|argon|arg|agp|gap)", low) is not None
     if lam and igu:
-        cons = "Laminated DGU"
+        cons = "Laminated IGU"
     elif lam:
         cons = "Laminated"
     elif igu:
-        cons = "DGU (Double glazed)"
+        cons = "IGU (Double glazed)"
     else:
         cons = "Single glass"
     return gtype, cons
@@ -152,7 +211,8 @@ def compute(df, glass_kw, nonglass_re, seps, tmin, tmax, rate):
         desc = "" if pd.isna(r.get("Description")) else str(r["Description"]).strip()
         if not desc or desc.lower() == "nan":
             continue
-        layers = analyze(desc, glass_kw, nonglass_re, seps, tmin, tmax)
+        terms = analyze_detail(desc, glass_kw, nonglass_re, seps, tmin, tmax)
+        layers = [t["thickness"] for t in terms if t["used"]]
         auto_t = float(sum(layers))
         ov = r.get("Override thickness (mm)")
         thick = float(ov) if pd.notna(ov) else auto_t
@@ -181,6 +241,7 @@ def compute(df, glass_kw, nonglass_re, seps, tmin, tmax, rate):
                 "Rate": rate,
                 "Price": thick * qty * area_each * rate,
                 "_layers": layers,
+                "_terms": terms,
             }
         )
     return pd.DataFrame(rows)
@@ -558,7 +619,7 @@ with st.sidebar:
             "Ignore keywords (NOT glass)",
             value=delim.join(DEFAULT_NON_GLASS),
             height=110,
-            help="Layers containing these words (PVB, airgap, argon, AGP, LPG, HS …) are skipped.",
+            help="Layers containing these words (PVB, airgap, argon, AGP, LPG, HS, Annealed …) are skipped.",
         )
         seps_txt = st.text_input("Layer separator(s)", value="+", help="Characters that split the Description into layers. Use the same delimiter to add several.")
         sort_pos = st.checkbox("Sort rows by Pos number", value=True, help="Your sheet lists 1, 10, 11 … 2, 20 – this puts them in 1, 2, 3 … order")
@@ -578,7 +639,7 @@ if not seps_txt.strip():
     seps = []
 
 if not authed:
-    st.info("🔒Open the sidebar (arrow at top-left) and log in to change the settings")
+    st.info("🔒 Using default settings (rate 70). Open the sidebar (arrow at top-left) and log in to change the settings.")
 
 # ───────────────────────────── input ─────────────────────────────
 up = st.file_uploader("📂 Upload your glass Excel sheet (.xlsx / .xls / .csv)", type=["xlsx", "xls", "csv"])
@@ -649,7 +710,7 @@ run_clicked = bar_btn.button("▶ Run / Apply changes", type="primary", width="s
                              help="Re-calculate everything with the current settings and table edits")
 status_box = bar_msg.empty()
 kpi_box = st.container()
-tab_data, tab_sum, tab_chart, tab_export = st.tabs(["📋 Data & Edit", "📊 Summary report", "📈 Charts", "⬇️ Export"])
+tab_data, tab_sum, tab_chart, tab_terms, tab_export = st.tabs(["📋 Data & Edit", "📊 Summary report", "📈 Charts", "🔎 Glass terms", "⬇️ Export"])
 
 with tab_data:
     st.caption("Edit any cell, add rows (＋ at the bottom) or delete rows. Use **Override thickness** to force a value for a row – "
@@ -720,20 +781,52 @@ with kpi_box:
 
 with tab_data:
     st.subheader("Extracted glass & price per row")
-    show = res.drop(columns=["_layers", "Row", "Overridden", "Rate"]).copy()
-    st.dataframe(
-        show,
-        width="stretch",
-        height=420,
-        hide_index=True,
-        column_config={
-            "Description": st.column_config.TextColumn("Description", width="large"),
-            "Glass Thickness (mm)": st.column_config.NumberColumn("Glass mm", format="%.2f"),
-            "Area (m²)": st.column_config.NumberColumn(format="%.3f"),
-            "Total Area (m²)": st.column_config.NumberColumn(format="%.3f"),
-            "Price": st.column_config.NumberColumn(f"Price ({cur})", format="%.2f"),
-        },
-    )
+    show = res.drop(columns=["_layers", "_terms", "Row", "Overridden", "Rate"]).copy()
+    colour_on = st.toggle("🎨 Colour glass terms:  🟢 used (fetched)  /  🔴 discarded", value=True, key="colour_terms",
+                          help="Turn ON to colour every layer of the Description – green = counted as glass, red = discarded. Turn OFF for the plain table.")
+    if colour_on:
+        st.markdown(
+            """<style>
+.gtwrap{max-height:430px;overflow:auto;border:1px solid rgba(128,128,128,.25);border-radius:12px}
+table.gt{width:100%;border-collapse:collapse;font-size:.84rem}
+table.gt th{position:sticky;top:0;background:#4338CA;color:#fff;padding:7px 8px;text-align:center;font-weight:700;z-index:1}
+table.gt td{padding:6px 8px;border-bottom:1px solid rgba(128,128,128,.18);text-align:center;vertical-align:middle}
+table.gt td.d{text-align:left}
+table.gt td.p{text-align:right;font-weight:700}
+table.gt tr:nth-child(even) td{background:rgba(99,102,241,.07)}
+.gu{color:#059669;font-weight:700;background:rgba(16,185,129,.14);border-radius:4px;padding:0 3px}
+.gx{color:#DC2626;font-weight:700;background:rgba(239,68,68,.13);border-radius:4px;padding:0 3px}
+</style>""", unsafe_allow_html=True)
+        import html as _h
+        heads = ["Pos", "Description", "Glass Layers (mm)", "Glass mm", "Glass Type", "Construction", "Qty", "Width (mm)", "Height (mm)",
+                 "Area (m²)", "Total Area (m²)", f"Price ({cur})"]
+        rows_html = []
+        for _, r in res.iterrows():
+            rows_html.append(
+                "<tr>"
+                f"<td>{_h.escape(str(r['Pos']))}</td>"
+                f"<td class='d'>{colored_description(r['Description'], glass_kw, nonglass_re, seps, tmin, tmax)}</td>"
+                f"<td>{_h.escape(str(r['Glass Layers (mm)']))}</td><td>{r['Glass Thickness (mm)']:.2f}</td>"
+                f"<td>{_h.escape(r['Glass Type'])}</td><td>{_h.escape(r['Construction'])}</td>"
+                f"<td>{r['Qty']:g}</td><td>{r['Width (mm)']:g}</td><td>{r['Height (mm)']:g}</td>"
+                f"<td>{r['Area (m²)']:.3f}</td><td>{r['Total Area (m²)']:.3f}</td><td class='p'>{r['Price']:,.2f}</td></tr>")
+        st.markdown(
+            "<div class='gtwrap'><table class='gt'><thead><tr>" + "".join(f"<th>{h}</th>" for h in heads)
+            + "</tr></thead><tbody>" + "".join(rows_html) + "</tbody></table></div>", unsafe_allow_html=True)
+    else:
+        st.dataframe(
+            show,
+            width="stretch",
+            height=420,
+            hide_index=True,
+            column_config={
+                "Description": st.column_config.TextColumn("Description", width="large"),
+                "Glass Thickness (mm)": st.column_config.NumberColumn("Glass mm", format="%.2f"),
+                "Area (m²)": st.column_config.NumberColumn(format="%.3f"),
+                "Total Area (m²)": st.column_config.NumberColumn(format="%.3f"),
+                "Price": st.column_config.NumberColumn(f"Price ({cur})", format="%.2f"),
+            },
+        )
     st.markdown(f"### 🧾 Grand Total: **{cur}{grand:,.2f}**")
     bad = res[(res["Glass Thickness (mm)"] <= 0) | (res["Area (m²)"] <= 0)]
     if len(bad):
@@ -758,7 +851,22 @@ if not lites.empty:
 else:
     lites_g = pd.DataFrame(columns=["Single lite thickness (mm)", "Lites (pcs)", "Lite area (m²)"])
 
+fetched_df, discarded_df = build_terms(res)
 summaries = {"By glass type": by_type, "By construction": by_cons, "By total glass thickness": by_thick, "Individual glass lites": lites_g}
+
+summaries_x = {**summaries, "Fetched glass terms (used)": fetched_df, "Discarded terms (ignored)": discarded_df}
+
+with tab_terms:
+    st.markdown("Every layer of every Description is judged separately. **Fetched** terms are counted as glass thickness; "
+                "**discarded** terms are ignored (with the reason). Change the lists in the sidebar and press **▶ Run / Apply changes**.")
+    g1, g2 = st.columns(2)
+    g1.markdown(f'<div class="card" style="border-left:6px solid #059669"><div class="lbl">Unique fetched terms</div><div class="val" style="color:#059669">{len(fetched_df)}</div></div>', unsafe_allow_html=True)
+    g2.markdown(f'<div class="card" style="border-left:6px solid #DC2626"><div class="lbl">Unique discarded terms</div><div class="val" style="color:#DC2626">{len(discarded_df)}</div></div>', unsafe_allow_html=True)
+    st.write("")
+    st.markdown("#### 🟢 Fetched glass terms (used in price)")
+    st.dataframe(fetched_df, width="stretch", hide_index=True)
+    st.markdown("#### 🔴 Discarded terms (ignored)")
+    st.dataframe(discarded_df, width="stretch", hide_index=True)
 
 with tab_sum:
     top = res.sort_values("Price", ascending=False).iloc[0]
@@ -833,16 +941,16 @@ with tab_export:
     st.write("Excel contains **live formulas** (Area, Price, Grand total) so you can keep editing it after download.")
     x1, x2, x3 = st.columns(3)
     try:
-        x1.download_button("📗 Download Excel (.xlsx)", build_excel(res, rate, cur, summaries, meta), f"{fname}.xlsx",
+        x1.download_button("📗 Download Excel (.xlsx)", build_excel(res, rate, cur, summaries_x, meta), f"{fname}.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", type="primary")
     except Exception as e:
         x1.error(f"Excel export failed: {e}")
     try:
-        x2.download_button("📕 Download PDF", build_pdf(res, rate, cur, kpis, summaries, meta), f"{fname}.pdf",
+        x2.download_button("📕 Download PDF", build_pdf(res, rate, cur, kpis, summaries_x, meta), f"{fname}.pdf",
                            "application/pdf", width="stretch", type="primary")
     except Exception as e:
         x2.error(f"PDF export failed: {e}")
-    x3.download_button("📄 Download CSV", res.drop(columns=["_layers"]).to_csv(index=False).encode("utf-8"),
+    x3.download_button("📄 Download CSV", res.drop(columns=["_layers", "_terms"]).to_csv(index=False).encode("utf-8"),
                        f"{fname}.csv", "text/csv", width="stretch")
 
 st.caption("Rule: Price = Σ glass thickness (mm) × Quantity × (Width × Height ÷ 1,000,000) × Rate.  PVB, airgap, argon, AGP are excluded.")
