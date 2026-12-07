@@ -582,7 +582,7 @@ authed = bool(st.session_state.get("authed", False))
 rate, currency = 70.0, "₹"
 delim, sort_pos = ",", True
 glass_kw, non_list = list(DEFAULT_GLASS), list(DEFAULT_NON_GLASS)
-seps_txt, tmin, tmax = "+", 2.0, 50.0
+seps_txt, tmin, tmax = "+", 2.0, 70.0
 
 with st.sidebar:
     if not authed:
@@ -626,7 +626,7 @@ with st.sidebar:
         sort_pos = st.checkbox("Sort rows by Pos number", value=True, help="Your sheet lists 1, 10, 11 … 2, 20 – this puts them in 1, 2, 3 … order")
         c1, c2 = st.columns(2)
         tmin = c1.number_input("Min glass mm", value=2.0, step=0.5)
-        tmax = c2.number_input("Max glass mm", value=50.0, step=1.0)
+        tmax = c2.number_input("Max glass mm", value=70.0, step=1.0)
         glass_kw = parse_list(glass_txt, delim) + (parse_list(extra, delim if delim.strip() else ",") if extra else [])
         non_list = parse_list(non_txt, delim)
         st.divider()
