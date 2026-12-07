@@ -57,7 +57,7 @@ DEFAULT_GLASS = [
     "float", "glass", "reflective", "tinted", "frosted", "low-e", "laminated",
 ]
 DEFAULT_NON_GLASS = [
-    "pvb", "sgp", "eva", "lpg", "hs","Clear HS R/G", "heat strengthened", "annealed", "clear annealed r/g", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
+    "pvb", "sgp", "eva", "lpg", "hs","Clear HS R/G", "heat strengthened", "Clear NTG", "Clear NTG Cutout", "NTG", "Non Toughened Bothsides", "CHS", "Mesh" "annealed", "clear annealed r/g", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
     "argon", "arg", "gas", "fill", "filling", "krypton", "spacer",
 ]
 DELIMS = {"Comma ( , )": ",", "Semicolon ( ; )": ";", "Pipe ( | )": "|", "New line": "\n", "Slash ( / )": "/"}
