@@ -639,7 +639,7 @@ if not seps_txt.strip():
     seps = []
 
 if not authed:
-    st.info("🔒 Using default settings (rate 70). Open the sidebar (arrow at top-left) and log in to change the settings.")
+    st.info("🔒 Open the sidebar (arrow at top-left) and log in to change the settings")
 
 # ───────────────────────────── input ─────────────────────────────
 up = st.file_uploader("📂 Upload your glass Excel sheet (.xlsx / .xls / .csv)", type=["xlsx", "xls", "csv"])
