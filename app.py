@@ -57,7 +57,8 @@ DEFAULT_GLASS = [
     "float", "glass", "reflective", "tinted", "frosted", "low-e", "laminated",
 ]
 DEFAULT_NON_GLASS = [
-    "pvb", "sgp", "eva", "lpg", "hs","Clear HS R/G", "heat strengthened", "Clear-Non Toughened", "Clear NTG", "Clear NTG Cutout", "NTG", "Non Toughened Bothsides", "CHS", "Mesh" "annealed", "clear annealed r/g", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
+    "pvb", "sgp", "eva", "lpg", "hs", "heat strengthened", "annealed", "clear annealed r/g",
+    "non toughened", "non-toughened", "non- toughened", "non toughned", "ntg", "cntg", "chs", "mesh", "interlayer", "film", "airgap", "air gap", "air", "agp", "gap",
     "argon", "arg", "gas", "fill", "filling", "krypton", "spacer",
 ]
 DELIMS = {"Comma ( , )": ",", "Semicolon ( ; )": ";", "Pipe ( | )": "|", "New line": "\n", "Slash ( / )": "/"}
@@ -77,7 +78,7 @@ def build_nonglass_regex(words):
     if not words:
         return None
     parts = [re.escape(w).replace(r"\ ", r"\s*") for w in sorted(set(words), key=len, reverse=True)]
-    return re.compile(r"(?<![a-z])(?:" + "|".join(parts) + ")")
+    return re.compile(r"(?:(?<![a-z])|(?<=mm))(?:" + "|".join(parts) + ")")
 
 
 def fmt_num(x):
@@ -169,7 +170,7 @@ def build_terms(res):
 
 
 def classify(desc):
-    low = desc.lower()
+    low = re.sub(r"non[\s\-]*(?:toughened|toughned)|c?ntg", " ", desc.lower())  # "non toughened / NTG" is not toughened
     if re.search(r"(?<![a-z])hs(?![a-z])|heat[\s-]*strength", low):
         gtype = "Heat Strengthened (HS)"
     elif re.search(r"toughen|toughn|temper|tg(?![a-z])", low):
@@ -619,7 +620,7 @@ with st.sidebar:
             "Ignore keywords (NOT glass)",
             value=delim.join(DEFAULT_NON_GLASS),
             height=110,
-            help="Layers containing these words (PVB, airgap, argon, AGP, LPG, HS, Annealed …) are skipped.",
+            help="Layers containing these words (PVB, airgap, argon, AGP, LPG, HS, Annealed, Non-toughened, NTG, CNTG, CHS, Mesh …) are skipped.",
         )
         seps_txt = st.text_input("Layer separator(s)", value="+", help="Characters that split the Description into layers. Use the same delimiter to add several.")
         sort_pos = st.checkbox("Sort rows by Pos number", value=True, help="Your sheet lists 1, 10, 11 … 2, 20 – this puts them in 1, 2, 3 … order")
@@ -639,7 +640,7 @@ if not seps_txt.strip():
     seps = []
 
 if not authed:
-    st.info("🔒 Open the sidebar (arrow at top-left) and log in to change the settings")
+    st.info("🔒 Open the sidebar (arrow at top-left) and log in to change the settings.")
 
 # ───────────────────────────── input ─────────────────────────────
 up = st.file_uploader("📂 Upload your glass Excel sheet (.xlsx / .xls / .csv)", type=["xlsx", "xls", "csv"])
