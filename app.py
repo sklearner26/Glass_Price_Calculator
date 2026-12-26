@@ -43,7 +43,7 @@ st.markdown(
 st.markdown(
     """
 <div class="hero">
-  <h1>🪟 Glass Price Calculator</h1>
+  <h1>🪟 Heat Soaked Price Calculator</h1>
   <p>Upload your glass schedule → glass thickness is pulled from each Description (PVB, airgap, argon ignored)
   → price = thickness × qty × area × rate → edit, chart, and export to Excel / PDF.</p>
 </div>
