@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 # ───────────────────────────── page + style ─────────────────────────────
-st.set_page_config(page_title="Glass Price Calculator", page_icon="🪟", layout="wide",
+st.set_page_config(page_title="Heat Soaked Price Calculator", page_icon="🪟", layout="wide",
                    initial_sidebar_state="expanded" if st.session_state.get("authed") else "collapsed")
 
 PALETTE = ["#6366F1", "#06B6D4", "#F59E0B", "#10B981", "#EF4444", "#8B5CF6", "#EC4899"]
